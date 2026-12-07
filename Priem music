@@ -1,0 +1,189 @@
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local SoundService = game:GetService("SoundService")
+local Workspace = game:GetService("Workspace")
+
+local localPlayer = Players.LocalPlayer
+
+local function safeRun(label, fn, ...)
+	local args = { ... }
+	local ok, res = pcall(function()
+		return fn(table.unpack(args))
+	end)
+	if not ok then
+		warn(string.format("[%s] %s", tostring(label), tostring(res)))
+		return false, nil
+	end
+	return true, res
+end
+
+local okLoad, Fluent = safeRun("LoadFluent", function()
+	local raw = game:HttpGet("https://github.com/dawid-scripts/Fluent/releases/latest/download/main.lua")
+	local chunk = loadstring(raw)
+	assert(type(chunk) == "function", "โหลด Fluent ไม่สำเร็จ")
+	return chunk()
+end)
+
+if not okLoad or not Fluent then
+	return
+end
+
+local Window = Fluent:CreateWindow({
+	Title = "All-in-One Scanner",
+	SubTitle = "Remotes / Sounds / GUI / Tools",
+	TabWidth = 120,
+	Size = UDim2.fromOffset(470, 330),
+	Acrylic = false,
+	Theme = "Dark",
+	MinimizeKey = Enum.KeyCode.RightControl
+})
+
+local Tabs = {
+	Scan = Window:AddTab({ Title = "สแกนรวม", Icon = "" }),
+	Audio = Window:AddTab({ Title = "เสียง & รีโมต", Icon = "" })
+}
+
+local filterKeyword = ""
+local lastReport = ""
+
+local function pushReport(title, lines)
+	local header = string.format("=== %s (%d รายการ) ===", title, #lines)
+	print(header)
+	for i = 1, math.min(#lines, 80) do
+		print(lines[i])
+	end
+	if #lines > 80 then
+		print(string.format("... ยังมีอีก %d รายการ (ดูทั้งหมดให้กรองคำค้นหา)", #lines - 80))
+	end
+
+	lastReport = header .. "\n" .. table.concat(lines, "\n")
+
+	if type(setclipboard) == "function" then
+		pcall(function()
+			setclipboard(lastReport)
+		end)
+	end
+
+	Fluent:Notify({
+		Title = title,
+		Content = string.format("พบ %d รายการ (พิมพ์ใน Console แล้ว)", #lines),
+		Duration = 4
+	})
+end
+
+local function matchFilter(name)
+	if filterKeyword == "" then
+		return true
+	end
+	return string.find(string.lower(name), string.lower(filterKeyword), 1, true) ~= nil
+end
+
+-- ช่องกรองคำค้นหาแบบรวมศูนย์
+Tabs.Scan:AddInput("KeywordFilter", {
+	Title = "คำกรองชื่อ (เว้นว่าง = ดูทั้งหมด)",
+	Default = "",
+	Placeholder = "เช่น music, sound, radio, fish",
+	Finished = false,
+	Callback = function(text)
+		filterKeyword = string.match(tostring(text or ""), "^%s*(.-)%s*$") or ""
+	end
+})
+
+-- ปุ่ม 1: สแกน RemoteEvent และ RemoteFunction ทั้งหมด
+Tabs.Scan:AddButton({
+	Title = "1. สแกน Remotes ทั้งหมด",
+	Description = "หา RemoteEvent / RemoteFunction ใน ReplicatedStorage และทั่วแมป",
+	Callback = function()
+		safeRun("ScanRemotes", function()
+			local results = {}
+			local containers = { ReplicatedStorage, Workspace }
+
+			for _, root in ipairs(containers) do
+				for _, obj in ipairs(root:GetDescendants()) do
+					if (obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction")) and matchFilter(obj.Name .. " " .. obj:GetFullName()) then
+						table.insert(results, string.format("[%s] %s", obj.ClassName, obj:GetFullName()))
+					end
+				end
+			end
+
+			pushReport("Remotes Scan", results)
+		end)
+	end
+})
+
+-- ปุ่ม 2: สแกน Sound ใน SoundService, Workspace และตัวละคร
+Tabs.Audio:AddButton({
+	Title = "2. สแกน Sound ทั้งหมดในแมป",
+	Description = "ดู SoundId, ชื่อ และสถานะว่ากำลังเล่นอยู่ไหม",
+	Callback = function()
+		safeRun("ScanSounds", function()
+			local results = {}
+			local roots = { SoundService, Workspace }
+			if localPlayer and localPlayer.Character then
+				table.insert(roots, localPlayer.Character)
+			end
+
+			for _, root in ipairs(roots) do
+				for _, obj in ipairs(root:GetDescendants()) do
+					if obj:IsA("Sound") and matchFilter(obj.Name .. " " .. tostring(obj.SoundId) .. " " .. obj:GetFullName()) then
+						table.insert(results, string.format(
+							"%s | ID: %s | Playing: %s | Path: %s",
+							obj.Name,
+							tostring(obj.SoundId),
+							tostring(obj.IsPlaying),
+							obj:GetFullName()
+						))
+					end
+				end
+			end
+
+			pushReport("Sounds Scan", results)
+		end)
+	end
+})
+
+-- ปุ่ม 3: สแกน Tools ใน Backpack / Character และปุ่ม/กล่องข้อความใน PlayerGui
+Tabs.Scan:AddButton({
+	Title = "3. สแกน Tools & PlayerGui",
+	Description = "เช็กไอเทมในตัว/กระเป๋า และ UI ของเกม",
+	Callback = function()
+		safeRun("ScanPlayerStuff", function()
+			local results = {}
+
+			if localPlayer then
+				local backpack = localPlayer:FindFirstChildOfClass("Backpack")
+				if backpack then
+					for _, tool in ipairs(backpack:GetChildren()) do
+						if matchFilter(tool.Name) then
+							table.insert(results, "[Backpack Tool] " .. tool.Name)
+						end
+					end
+				end
+
+				local char = localPlayer.Character
+				if char then
+					for _, item in ipairs(char:GetChildren()) do
+						if item:IsA("Tool") and matchFilter(item.Name) then
+							table.insert(results, "[Equipped Tool] " .. item.Name)
+						end
+					end
+				end
+
+				local pg = localPlayer:FindFirstChildOfClass("PlayerGui")
+				if pg then
+					for _, gui in ipairs(pg:GetChildren()) do
+						if matchFilter(gui.Name) then
+							table.insert(results, "[ScreenGui] " .. gui.Name)
+						end
+					end
+				end
+			end
+
+			pushReport("Tools & PlayerGui", results)
+		end)
+	end
+})
+
+-- ปุ่ม 4: สรุปข้อมูลตัวละคร + วัตถุชั้นบนสุดใน Workspace
+Tabs.Scan:AddButton({
+	Title = "
